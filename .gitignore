@@ -1,0 +1,12 @@
+# Ambiente virtual Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Dataset externo clonado localmente
+Dataset/
+
+# Arquivos temporários do sistema / IDE
+.DS_Store
+Thumbs.db
