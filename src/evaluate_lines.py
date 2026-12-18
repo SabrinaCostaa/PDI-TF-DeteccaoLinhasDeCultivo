@@ -3,7 +3,7 @@
 Fluxo:
 
     load_sample (Integrante 1) -> preprocess_image (Integrante 1)
-    -> SEGMENTER (Integrante 2; por enquanto src.segmentation_stub)
+    -> SEGMENTER (Integrante 2, src.segmentation)
     -> detect_lines_* (Integrante 3) -> métricas contra o ground truth
 
 Saídas:
@@ -34,8 +34,8 @@ from src.line_metrics import TOL_DEG, TOL_PX, evaluate_image, gt_polylines, summ
 from src.loader import PROJECT_ROOT, load_all_samples
 from src.preprocessing import PreprocessConfig, preprocess_image
 
-# >>> Troque esta linha quando o módulo oficial do Integrante 2 existir <<<
-from src.segmentation_stub import segment_vegetation as SEGMENTER
+# Segmentação do Integrante 2 (funções copiadas do notebook dele para src/segmentation.py)
+from src.segmentation import segment_vegetation as SEGMENTER
 
 OUT_DIR = PROJECT_ROOT / "results" / "integrante3"
 VP_CFG = VanishingConfig()
@@ -54,21 +54,19 @@ def make_configs() -> Dict[str, Dict]:
     vp = lambda **kw: (lambda m: detect_lines_vanishing(m, replace(VP_CFG, **kw)))
     hough = lambda m: detect_lines_hough(m, HOUGH_CFG)
     return {
+        # pipeline oficial do grupo: Lab -a* (I1) + Otsu + morfologia (I2) + ponto de fuga (I3)
         "Chute fixo (controle)":           dict(detector=None),
-        "Hough | Otsu":                    dict(map="exg", thr="otsu", morph=True, detector=hough),
-        "Hough | adaptativo":              dict(map="exg", thr="adaptive", morph=True, detector=hough),
-        "Fuga | Otsu":                     dict(map="exg", thr="otsu", morph=True, detector=vp()),
-        "Fuga | adaptativo | Lab -a*":     dict(map="lab_neg_a", thr="adaptive", morph=True, detector=vp()),
-        "Fuga | adaptativo | sem morfologia": dict(map="exg", thr="adaptive", morph=False, detector=vp()),
-        "Fuga | adaptativo | sem periodicidade": dict(map="exg", thr="adaptive", morph=True,
-                                                      detector=vp(periodic=False)),
-        "Fuga | adaptativo | sem regressão": dict(map="exg", thr="adaptive", morph=True,
-                                                 detector=vp(regression=False)),
-        "Fuga | adaptativo (completo)":    dict(map="exg", thr="adaptive", morph=True, detector=vp()),
+        "Hough | Lab | Otsu | morfologia": dict(map="lab_neg_a", thr="otsu", morph=True, detector=hough),
+        "Fuga | sem pente periódico":      dict(map="lab_neg_a", thr="otsu", morph=True, detector=vp(periodic=False)),
+        "Fuga | sem regressão":            dict(map="lab_neg_a", thr="otsu", morph=True, detector=vp(regression=False)),
+        "Fuga | ExG em vez de Lab":        dict(map="exg", thr="otsu", morph=True, detector=vp()),
+        "Fuga | adaptativo em vez de Otsu": dict(map="lab_neg_a", thr="adaptive", morph=True, detector=vp()),
+        "Fuga | sem morfologia":           dict(map="lab_neg_a", thr="otsu", morph=False, detector=vp()),
+        "Fuga | Lab | Otsu | morfologia (completo)": dict(map="lab_neg_a", thr="otsu", morph=True, detector=vp()),
     }
 
 
-FULL = "Fuga | adaptativo (completo)"
+FULL = "Fuga | Lab | Otsu | morfologia (completo)"
 
 
 def fixed_guess(samples, k: int) -> np.ndarray:
@@ -184,45 +182,46 @@ def make_figures(samples, dets, per_cfg, cache) -> None:
     fig.savefig(OUT_DIR / "fig_mosaico_15_imagens.png", dpi=110)
     plt.close(fig)
 
-    # 2. passo a passo em uma imagem de referência
-    s = samples[2]
-    pre_u8, mask = cache[(s.image_id, "exg", "adaptive", True)]
-    det, d = detect_lines_vanishing(mask, VP_CFG, return_details=True)
-    det = select_central_rows(det, s.width, s.height)
-    fig = plt.figure(figsize=(15, 9))
-    gs = fig.add_gridspec(2, 3)
-    panels = [(rgb(s.image_bgr), "1. Imagem original", None),
-              (pre_u8, "2. Mapa ExG pré-processado (Integrante 1)", "gray"),
-              (mask, "3. Máscara binária (Integrante 2, provisória)", "gray")]
-    for i, (im, title, cmap) in enumerate(panels):
-        ax = fig.add_subplot(gs[0, i])
-        ax.imshow(im, cmap=cmap)
-        ax.set_title(title)
+    # 2. passo a passo: um caso que funciona (Imagem_0) e um que falha (Imagem_2)
+    for k_img, fname in [(0, "fig_passo_a_passo.png"), (2, "fig_falha_otsu_global.png")]:
+        s = samples[k_img]
+        pre_u8, mask = cache[(s.image_id, "lab_neg_a", "otsu", True)]
+        det, d = detect_lines_vanishing(mask, VP_CFG, return_details=True)
+        det = select_central_rows(det, s.width, s.height)
+        fig = plt.figure(figsize=(15, 9))
+        gs = fig.add_gridspec(2, 3)
+        panels = [(rgb(s.image_bgr), "1. Imagem original", None),
+                  (pre_u8, "2. Mapa Lab -a* pré-processado (Integrante 1)", "gray"),
+                  (mask, "3. Máscara: Otsu + morfologia (Integrante 2)", "gray")]
+        for i, (im, title, cmap) in enumerate(panels):
+            ax = fig.add_subplot(gs[0, i])
+            ax.imshow(im, cmap=cmap)
+            ax.set_title(title)
+            ax.axis("off")
+        ax = fig.add_subplot(gs[1, 0:2])
+        ax.plot(d.u_centers, d.profile, color=C_METHOD, lw=2)
+        for u in d.peaks_u:
+            ax.axvline(u, color="#666666", lw=1, ls="--")
+        ax.set_xlabel("u = dx/dy da reta que sai do ponto de fuga")
+        ax.set_ylabel("fração coberta por vegetação")
+        ax.set_title(f"4. Perfil a partir do ponto de fuga ({d.vp[0]:.0f}, {d.vp[1]:.0f}); "
+                     f"tracejado = fileiras escolhidas (espaçamento {d.spacing_u:.2f})")
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.grid(axis="y", color="#e5e5e5")
+        ax = fig.add_subplot(gs[1, 2])
+        over = draw_lines(s.image_bgr, gt_polylines(s), det)
+        cv2.circle(over, (int(d.vp[0]), int(max(d.vp[1], 4))), 10, (255, 0, 255), -1)
+        ax.imshow(rgb(over))
+        ax.axhline(d.top, color="white", lw=1, ls=":")
+        ax.set_title("5. Resultado (amarelo) x ground truth")
         ax.axis("off")
-    ax = fig.add_subplot(gs[1, 0:2])
-    ax.plot(d.u_centers, d.profile, color=C_METHOD, lw=2)
-    for u in d.peaks_u:
-        ax.axvline(u, color="#666666", lw=1, ls="--")
-    ax.set_xlabel("u = dx/dy da reta que sai do ponto de fuga")
-    ax.set_ylabel("fração coberta por vegetação")
-    ax.set_title(f"4. Perfil a partir do ponto de fuga ({d.vp[0]:.0f}, {d.vp[1]:.0f}); "
-                 f"tracejado = fileiras escolhidas (espaçamento {d.spacing_u:.2f})")
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.grid(axis="y", color="#e5e5e5")
-    ax = fig.add_subplot(gs[1, 2])
-    over = draw_lines(s.image_bgr, gt_polylines(s), det)
-    cv2.circle(over, (int(d.vp[0]), int(max(d.vp[1], 4))), 10, (255, 0, 255), -1)
-    ax.imshow(rgb(over))
-    ax.axhline(d.top, color="white", lw=1, ls=":")
-    ax.set_title("5. Resultado (amarelo) x ground truth")
-    ax.axis("off")
-    fig.tight_layout()
-    fig.savefig(OUT_DIR / "fig_passo_a_passo.png", dpi=110)
-    plt.close(fig)
+        fig.tight_layout()
+        fig.savefig(OUT_DIR / fname, dpi=110)
+        plt.close(fig)
 
     # 3. Hough clássica x ponto de fuga
     ids = [2, 7, 13]
-    hough_name = "Hough | adaptativo"
+    hough_name = "Hough | Lab | Otsu | morfologia"
     fig, axes = plt.subplots(2, len(ids), figsize=(15, 6.2))
     for col, k in enumerate(ids):
         s = samples[k]
